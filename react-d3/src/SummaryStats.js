@@ -8,6 +8,11 @@ import { renderToString } from 'react-dom/server'
 import './SummaryStats.css';
 
 import * as d3 from "d3";
+import { labelTallies, rankLabels, isLabelOrderReversed } from './Consensus';
+import { labelBarSegments, labelBarHtml, consensusSummaryHtml, escapeHtml } from './LabelBar';
+
+const MAX_TOOLTIP_TEXT = 300;
+const truncate = (text, n = MAX_TOOLTIP_TEXT) => (text.length > n ? text.slice(0, n) + '\u2026' : text);
 
 
 export default function SummaryStats () {
@@ -41,6 +46,95 @@ export default function SummaryStats () {
                 ]
             }
         }
+        // One shared tooltip for the page (help icons, bar segments and % badges)
+        const tooltip = d3.select("body").selectAll("div.summary-tooltip").data([null]).join("div")
+            .attr("class", "summary-tooltip")
+            .style("visibility", "hidden")
+        const moveTooltip = (event) => {
+            const box = tooltip.node().getBoundingClientRect()
+            // Flip to the left of the cursor near the right edge of the window
+            const left = event.pageX + 15 + box.width > window.scrollX + window.innerWidth
+                ? event.pageX - 15 - box.width
+                : event.pageX + 15
+            tooltip.style("top", (event.pageY + 10) + "px").style("left", Math.max(0, left) + "px")
+        }
+        const showTooltip = (event, html) => {
+            tooltip.html(html).style("visibility", "visible")
+            moveTooltip(event)
+        }
+        const hideTooltip = () => tooltip.style("visibility", "hidden")
+        const withTooltip = (selection, htmlFor) => selection
+            .on("mouseover.tip focus.tip", function (event, d) { showTooltip(event, htmlFor.call(this, d)) })
+            .on("mousemove.tip", moveTooltip)
+            .on("mouseout.tip blur.tip", hideTooltip)
+        const helpIcon = (selection, label, html) => withTooltip(
+            selection.append("span")
+                .attr("class", "help-icon summary-help")
+                .attr("role", "img")
+                .attr("tabindex", 0)
+                .attr("aria-label", `Help: ${label}`)
+                .text("?"),
+            () => html)
+        hideTooltip()
+
+        const filters = config.filterConf || {}
+        const lhsThresh = Number(filters.leftRenderThreshold) || 0
+        const rhsThresh = Number(filters.rightRenderThreshold) || 0
+        const filterHtml = "<br/><br/><strong>Active filters</strong><br/>" +
+            `Omit Skip: ${filters.omitSkip ? "on (skip labels removed)" : "off"}<br/>` +
+            `LHS threshold: ${lhsThresh} &middot; RHS threshold: ${rhsThresh}<br/>` +
+            `Time-of-day ranges: ${(filters.timeRanges || []).length} &middot; Date-time ranges: ${(filters.datetimeRanges || []).length}<br/>` +
+            "<em>Thresholds are applied to label counts before the time and Omit Skip filters, so a node can show " +
+            "fewer edges than its threshold.</em>"
+
+        const pct = (cnt) => `${(100 * cnt / data.edge_cnt).toFixed(2)}%`
+        const rankMap = (rows) => new Map(
+            Array.from(rows).sort((a, b) => b.cnt - a.cnt).map((d, i) => [String(d.label), i + 1])
+        )
+        const countRowHtml = (cnt, rank, total) =>
+            `${cnt} of ${data.edge_cnt} edges (${pct(cnt)}) &middot; rank ${rank} of ${total}`
+
+        // Edges grouped per node, shaped like the Graph's nodes so the shared consensus helpers apply
+        const colorScale = config.colorScale || d3.scaleOrdinal(d3.schemeCategory10)
+        const bySource = new Map()
+        const byTarget = new Map()
+        if (!isLoading) {
+            (config.response.data || []).forEach(row => {
+                const edge = { original: row }
+                const src = String(row.source), tgt = String(row.target)
+                if (!bySource.has(src)) bySource.set(src, [])
+                if (!byTarget.has(tgt)) byTarget.set(tgt, [])
+                bySource.get(src).push(edge)
+                byTarget.get(tgt).push(edge)
+            })
+        }
+        const reversed = isLabelOrderReversed(config.sortingConf?.lhs)
+        function lhsNodeHtml(id, cnt, rank, total) {
+            const edges = bySource.get(String(id)) || []
+            const score = Number(edges[0]?.original.user_quality_score)
+            const quality = Number.isFinite(score) && score >= 0
+                ? score.toFixed(3)
+                : "none (not enough gold-standard answers; excluded from the weighted consensus)"
+            const tallies = labelTallies(edges)
+            const order = rankLabels(tallies, reversed)
+            const dominant = rankLabels(tallies)[0]
+            return `<strong>Labeler ${escapeHtml(id)}</strong><br/>${countRowHtml(cnt, rank, total)}` +
+                `<br/>Quality score: ${quality}` +
+                (dominant === undefined ? "" :
+                    `<br/>Dominant label: <span style="color:${colorScale(dominant)}">&#9632;</span> ${escapeHtml(dominant)}` +
+                    `<hr style="margin:4px 0"/><strong>Labels given</strong> (${edges.length})` +
+                    labelBarHtml(labelBarSegments(tallies, order), colorScale))
+        }
+        function rhsNodeHtml(id, cnt, rank, total) {
+            const edges = byTarget.get(String(id)) || []
+            const text = edges[0]?.original.content
+            return `<strong>Statement ${escapeHtml(id)}</strong><br/>${countRowHtml(cnt, rank, total)}` +
+                (text ? `<br/>${escapeHtml(truncate(String(text)))}` : "") +
+                (edges.length ? "<hr style=\"margin:4px 0\"/>" + consensusSummaryHtml(edges, colorScale, {
+                    reversed, useWeighted: Boolean(config.consensusConf?.weighted),
+                }) : "")
+        }
+
         // Static Counts
         const edgeCnt = d3.select("div.edge-cnt")
         edgeCnt.html("")
@@ -49,6 +143,9 @@ export default function SummaryStats () {
             edgeCnt
                 .append('p')
                 .text(`Total Edges: ${data.edge_cnt}`)
+            helpIcon(edgeCnt, "Total Edges",
+                "<strong>Total Edges</strong><br/>Number of labels (one labeler labeling one statement once) " +
+                "left after all filters; each is one edge in the Graph tab." + filterHtml)
         } else {
             edgeCnt.attr("class", "edge-cnt");
         }
@@ -60,6 +157,9 @@ export default function SummaryStats () {
             lhsCntUnique
                 .append('p')
                 .text(`Total originating nodes (LHS): ${data.unique_node_set_size.LHS}`);
+            helpIcon(lhsCntUnique, "originating nodes",
+                "<strong>Originating nodes (LHS)</strong><br/>Distinct labelers with at least one edge after the filters. " +
+                `Labelers with fewer than ${lhsThresh} labels are removed by the LHS threshold.` + filterHtml)
         } else {
             lhsCntUnique.attr("class", "lhs-node-set-cnt");
         }
@@ -70,6 +170,9 @@ export default function SummaryStats () {
             rhsCntUnique
                 .append('p')
                 .text(`Total terminal nodes (RHS): ${data.unique_node_set_size.RHS}`);
+            helpIcon(rhsCntUnique, "terminal nodes",
+                "<strong>Terminal nodes (RHS)</strong><br/>Distinct statements with at least one edge after the filters. " +
+                `Statements with fewer than ${rhsThresh} labels are removed by the RHS threshold.` + filterHtml)
         } else {
             rhsCntUnique.attr("class", "rhs-node-set-cnt");
         }
@@ -154,6 +257,9 @@ export default function SummaryStats () {
                         .attr('height', lhsY.bandwidth())
                         .attr('width', d => lhsX(d[1]) - lhsX(d[0]));
               });
+            const lhsRank = rankMap(data.unique_node_cnts.LHS)
+            withTooltip(lhsLayers.selectAll('rect').attr('class', 'summary-segment'),
+                d => lhsNodeHtml(d.key, d[1] - d[0], lhsRank.get(String(d.key)), lhsRank.size))
             // Populate dropdown
             d3.select("div.lhs-node-unique-cnts-dropdown")
                 .selectAll("select")
@@ -197,6 +303,18 @@ export default function SummaryStats () {
             d3.select("div.lhs-node-unique-cnts-dropdown")
                 .selectAll("p")
                 .attr("style", `background-color: ${lhsColor(lhsSorted[0].label)};`)
+            withTooltip(d3.select("div.lhs-node-unique-cnts-dropdown > p"), () => {
+                const d = lhsSorted[lhsUniqueCntsDropdown.property("selectedIndex")]
+                return `<strong>${escapeHtml(d.label)}</strong><br/>` +
+                    countRowHtml(d.cnt, lhsRank.get(String(d.label)), lhsRank.size) +
+                    "<br/><em>Badge colour = this labeler's segment colour.</em>"
+            })
+            helpIcon(d3.select("div.lhs-node-unique-cnts-dropdown"), "labeler chart",
+                "<strong>Edge count by originating node (LHS)</strong><br/>" +
+                "Each coloured segment is one labeler; its width is the number of edges (labels) it has after the filters. " +
+                "Segments are stacked from fewest edges (left) to most (right). Colours repeat every 11 labelers, " +
+                "so hover a segment to identify it.<br/><br/>The dropdown lists labelers from most to fewest edges; " +
+                "the coloured badge shows the selected labeler's share of all edges.")
         }
 
         const rhsUniqueCnts = d3.select("div.rhs-node-unique-cnts")
@@ -210,6 +328,15 @@ export default function SummaryStats () {
                     .attr('width', width + margin.left + margin.right)
                     .attr('height', height + margin.top + margin.bottom)
             const rhsUniqueCntsSvg = d3.select("div.rhs-node-unique-cnts > svg")
+            const rhsContentById = new Map(
+                (config.response.data || []).map(d => [String(d.target), d.content])
+            )
+            const rhsContent = rhsUniqueCnts.append("p").attr("class", "rhs-content")
+            function showRhsContent(id) {
+                rhsContent.html("")
+                rhsContent.append("strong").text(`Statement ${id}: `)
+                rhsContent.append("span").text(rhsContentById.get(String(id)) ?? "(text unavailable)")
+            }
             rhsUniqueCntsSvg.append('g')
                     .attr('transform', `translate(${margin.left},${margin.top})`);
 
@@ -265,6 +392,9 @@ export default function SummaryStats () {
                         .attr('height', rhsY.bandwidth())
                         .attr('width', d => rhsX(d[1]) - rhsX(d[0]));
               });
+            const rhsRank = rankMap(data.unique_node_cnts.RHS)
+            withTooltip(rhsLayers.selectAll('rect').attr('class', 'summary-segment'),
+                d => rhsNodeHtml(d.key, d[1] - d[0], rhsRank.get(String(d.key)), rhsRank.size))
             // Populate dropdown
             d3.select("div.rhs-node-unique-cnts-dropdown")
                 .selectAll("select")
@@ -289,6 +419,7 @@ export default function SummaryStats () {
                 d3.select("div.rhs-node-unique-cnts-dropdown")
                     .selectAll("p")
                     .attr("style", `background-color: ${rhsColor(label)};`)
+                showRhsContent(label)
             }
             const rhsUniqueCntsDropdown = d3.select("div.rhs-node-unique-cnts-dropdown")
                 .append("select")
@@ -308,6 +439,19 @@ export default function SummaryStats () {
             d3.select("div.rhs-node-unique-cnts-dropdown")
                 .selectAll("p")
                 .attr("style", `background-color: ${rhsColor(rhsSorted[0].label)};`)
+            withTooltip(d3.select("div.rhs-node-unique-cnts-dropdown > p"), () => {
+                const d = rhsSorted[rhsUniqueCntsDropdown.property("selectedIndex")]
+                return `<strong>${escapeHtml(d.label)}</strong><br/>` +
+                    countRowHtml(d.cnt, rhsRank.get(String(d.label)), rhsRank.size) +
+                    "<br/><em>Badge colour = this statement's segment colour.</em>"
+            })
+            helpIcon(d3.select("div.rhs-node-unique-cnts-dropdown"), "statement chart",
+                "<strong>Edge count by terminal node (RHS)</strong><br/>" +
+                "Each coloured segment is one statement; its width is the number of edges (labels) it has after the filters. " +
+                "Segments are stacked from fewest edges (left) to most (right). Colours repeat every 11 statements, " +
+                "so hover a segment to identify it.<br/><br/>The dropdown lists statements from most to fewest edges; " +
+                "the coloured badge shows the selected statement's share of all edges.")
+            showRhsContent(rhsSorted[0].label)
         }
     }
 
@@ -318,6 +462,9 @@ export default function SummaryStats () {
         config.response,
         config.response.summary_stats,
         config.filterConf.omitSkip,
+        config.colorScale,
+        config.consensusConf?.weighted,
+        config.sortingConf?.lhs,
     ])
 
 

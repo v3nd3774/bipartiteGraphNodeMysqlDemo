@@ -91,7 +91,14 @@ config: Dict[str, str] = {
     x: os.environ[x] for x in CONFIG_KEYS
 }
 
+SKIP_LABEL: Final[str] = os.environ.get("MYSQL_SKIP_LABEL", "skip")
+
 datefmt_two: str = "%Y-%m-%d %H:%M:%S"
+
+
+def parse_bool_arg(value: Any) -> bool:
+    """ Parses query-string booleans; bool("false") would otherwise be True. """
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 Cache_Config_Type = TypedDict("Cache_Config_Type", {
     "CACHE_TYPE": str,
@@ -500,7 +507,7 @@ def raw_datetime_filters_to_datetime_filters(raw: RawDateTimeFilters) -> DateTim
 
 def data_jsonifier(
     raw_data: List[RawRowType],
-    skip_label: Any = 0,
+    skip_label: str = SKIP_LABEL,
     lhs_thresh: int = 0,
     rhs_thresh: int = 0,
     time_filters: TimeFilters | None = None,
@@ -540,7 +547,7 @@ def data_jsonifier(
                 if t_filter["start"] <= string_to_time_tuple(x["time"].split(" ")[1]) <= t_filter["end"]
             ]
     if no_skip:
-        data = [x for x in data if x['label'] != skip_label]
+        data = [x for x in data if str(x['label']) != skip_label]
     summary_stats = calculate_summary_stats(data)
     summary_stats["min_date"] = min_date
     summary_stats["max_date"] = max_date
@@ -595,7 +602,7 @@ def serve_custom() -> Response:
             result: List[RawRowType] = run_query(request_struct["MYSQL_JOIN_QUERY"])
             lhs_thresh: int = int(request.args.get("LHSThresh", 0))
             rhs_thresh: int = int(request.args.get("RHSThresh", 0))
-            no_skip: bool = bool(request.args.get("OmitSkip", 0))
+            no_skip: bool = parse_bool_arg(request.args.get("OmitSkip", 0))
             time_filters_string: str = request.args.get("TimeFilters", "")
             untyped_time_filters: Mapping[str, Sequence[Mapping[str, str]]] = json.loads(time_filters_string)
             raw_t_filters: Sequence[RawTimeFilter] = []
@@ -652,7 +659,7 @@ def serve_environ() -> Response:
         result: List[RawRowType] = run_query(config["MYSQL_JOIN_QUERY"])
         lhs_thresh: int = int(request.args.get("LHSThresh", 0))
         rhs_thresh: int = int(request.args.get("RHSThresh", 0))
-        no_skip: bool = bool(request.args.get("OmitSkip", 0))
+        no_skip: bool = parse_bool_arg(request.args.get("OmitSkip", 0))
         time_filters_string: str = request.args.get("TimeFilters", [])
         untyped_time_filters: Mapping[str, Sequence[Mapping[str, str]]] = json.loads(time_filters_string)
         raw_t_filters: Sequence[RawTimeFilter] = []
@@ -735,7 +742,7 @@ def serve_environ_sample() -> Response:
         # testingsample endpoint
         lhs_thresh: int = int(request.args.get("LHSThresh", 0))
         rhs_thresh: int = int(request.args.get("RHSThresh", 0))
-        no_skip: bool = bool(request.args.get("OmitSkip", 0))
+        no_skip: bool = parse_bool_arg(request.args.get("OmitSkip", 0))
         time_filters_string: str = request.args.get("TimeFilters", "[]")
         untyped_time_filters: Mapping[str, Sequence[Mapping[str, str]]] = json.loads(time_filters_string)
         raw_t_filters: Sequence[RawTimeFilter] = []

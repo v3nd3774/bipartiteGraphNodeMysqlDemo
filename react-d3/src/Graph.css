@@ -1,3 +1,38 @@
 div.container {
     margin-left: 0px;
 }
+
+/* Configuration side drawer: wider than the default and three form columns, since col-sm-* sizes follow the window */
+/* Set Bootstrap's variable: bootstrap.min.css loads after this file and would win over a plain width rule */
+.offcanvas.config-drawer {
+    --bs-offcanvas-width: min(800px, 95vw);
+}
+.config-drawer .row > [class*="col-"] {
+    flex: 0 0 33.333%;
+    max-width: 33.333%;
+}
+
+/* Round "?" help icon; its explanation shows as a popover on hover/focus */
+.help-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1.5px solid #6c757d;
+    color: #6c757d;
+    font-size: 14px;
+    font-weight: bold;
+    cursor: help;
+    user-select: none;
+}
+.help-icon:hover, .help-icon:focus {
+    background-color: #6c757d;
+    color: white;
+    outline: none;
+}
+#selection-help {
+    max-width: 480px;
+}
