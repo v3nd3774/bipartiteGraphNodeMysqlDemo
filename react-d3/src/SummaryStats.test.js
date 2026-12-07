@@ -7,12 +7,17 @@ import SummaryStats from './SummaryStats';
 import { GraphContext, defaults } from './GraphContext';
 
 jest.mock('d3', () => ({ ...jest.requireActual('d3'), json: jest.fn() }));
+// The configuration drawer's time pickers import CSS from node_modules, which Jest can't parse
+jest.mock('./TimeRanges', () => () => null);
+jest.mock('./DateTimeRanges', () => () => null);
 
 global.IS_REACT_ACT_ENVIRONMENT = true;
 
 // jsdom does not implement SVG layout APIs used by Graph.js
 window.SVGElement.prototype.getComputedTextLength = () => 10;
 window.SVGElement.prototype.getBBox = () => ({ x: 0, y: 0, width: 10, height: 10 });
+// ...nor matchMedia, used by the react-bootstrap Offcanvas configuration drawer
+window.matchMedia = window.matchMedia || (() => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} }));
 
 const rows = [
   { source: 'NFS', target: 1, label: 'NFS' },
@@ -96,10 +101,34 @@ test('response fetched by Graph is kept in config and rendered by SummaryStats',
     root.render(<Provider initial={latestConfig}><SummaryStats /></Provider>);
   });
 
-  expect(container.querySelector('.edge-cnt').textContent).toBe('Total Edges: 3');
-  expect(container.querySelector('.lhs-node-set-cnt').textContent).toBe('Total originating nodes (LHS): 2');
-  expect(container.querySelector('.rhs-node-set-cnt').textContent).toBe('Total terminal nodes (RHS): 2');
+  expect(container.querySelector('.edge-cnt > p').textContent).toBe('Total Edges: 3');
+  expect(container.querySelector('.lhs-node-set-cnt > p').textContent).toBe('Total originating nodes (LHS): 2');
+  expect(container.querySelector('.rhs-node-set-cnt > p').textContent).toBe('Total terminal nodes (RHS): 2');
   expect(container.textContent).not.toContain('No data to display.');
+
+  // Statement text for the dropdown's selected id (most edges first: statement 2)
+  expect(container.querySelector('p.rhs-content').textContent).toBe('Statement 2: sentence 2');
+  const select = container.querySelector('select[name="rhs-summary-selector"]');
+  act(() => {
+    select.selectedIndex = 1;
+    select.dispatchEvent(new Event('change'));
+  });
+  expect(container.querySelector('p.rhs-content').textContent).toBe('Statement 1: sentence 1');
+
+  // Hovering a statement segment explains it, including both consensus votes
+  const tooltip = () => document.querySelector('div.summary-tooltip');
+  const segment = [...container.querySelectorAll('div.rhs-node-unique-cnts rect.summary-segment')]
+    .find(r => d3.select(r).datum().key === 2);
+  act(() => { segment.dispatchEvent(new MouseEvent('mouseover')); });
+  expect(tooltip().style.visibility).toBe('visible');
+  expect(tooltip().textContent).toContain('Statement 2');
+  expect(tooltip().textContent).toContain('2 of 3 edges (66.67%) · rank 1 of 2');
+  expect(tooltip().textContent).toContain('Quality-weighted consensus');
+  act(() => { segment.dispatchEvent(new MouseEvent('mouseout')); });
+  expect(tooltip().style.visibility).toBe('hidden');
+
+  // Help icons sit next to each headline count
+  expect(container.querySelectorAll('span.summary-help').length).toBe(5);
 });
 
 test('SummaryStats shows a message instead of crashing on an empty response', async () => {

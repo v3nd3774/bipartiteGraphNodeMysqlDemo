@@ -1,6 +1,16 @@
 
 import { renderToString } from 'react-dom/server'
 import Button from 'react-bootstrap/Button'; // Add this import
+import Offcanvas from 'react-bootstrap/Offcanvas';
+import Form from 'react-bootstrap/Form';
+import OverlayTrigger from 'react-bootstrap/OverlayTrigger';
+import Popover from 'react-bootstrap/Popover';
+import GraphConfig from './GraphConfig';
+import TimeRanges from './TimeRanges';
+import DateTimeRanges from './DateTimeRanges';
+import Download from './Download';
+import Upload from './Upload';
+import { clearSavedSettings, defaultConfig, pickConfigSettings, readSavedSettings, saveSettings } from './SavedSettings';
 import React, {useContext, useState, useEffect, useRef} from 'react';
 import * as d3 from "d3";
 import ShowModal from './ShowModal'
@@ -9,7 +19,10 @@ import { GraphContext } from './GraphContext';
 import { Loading } from './Loading';
 import { d3Bipartite } from './d3Bipartite';
 import { updateConfig } from './Utility.js';
-import { lhsAvailibleSorting, rhsAvailibleSorting} from './Sorting';
+import { lhsAvailibleSorting, rhsSortFor, dominantLabel } from './Sorting';
+import Legend from './Legend';
+import { labelBarSegments, labelBarHtml, consensusSummaryHtml, escapeHtml, LABEL_BAR_WIDTH, LABEL_BAR_HEIGHT, LABEL_BAR_GAP } from './LabelBar';
+import { consensusLabel, labelTallies, rankLabels, tallyTotal, isLabelOrderReversed } from './Consensus';
 import { genTRFilter, genDTRFilter } from './TimeFilters';
 import './Graph.css';
 
@@ -27,9 +40,83 @@ function getWindowDimensions() {
 export default function Graph () {
 
   var [config, setConfig] = useContext(GraphContext)
-  const [selectedNodes, setSelectedNodes] = useState([]);
+  const [selectedNodes, setSelectedNodes] = useState(() => readSavedSettings().selectedNodes || []);
   const selectedNodesRef = useRef(selectedNodes);
-  const [hideUnselected, setHideUnselected] = useState(false); // Add this state
+  const [hideUnselected, setHideUnselected] = useState(() => Boolean(readSavedSettings().hideUnselected));
+  const [showConfig, setShowConfig] = useState(false);
+  const zoomRef = useRef(null);
+  // Legend toggles: labels whose nodes were selected from the legend
+  const [legendLabels, setLegendLabels] = useState(() => readSavedSettings().legendLabels || []);
+  const [legendIncludesLabelers, setLegendIncludesLabelers] = useState(() => readSavedSettings().legendIncludesLabelers ?? true);
+  const legendLabelsRef = useRef(legendLabels);
+  const legendIncludesLabelersRef = useRef(legendIncludesLabelers);
+  // label -> { targets: statements whose consensus square has the label, sources: labelers who chose it most }
+  const labelNodesRef = useRef({});
+  // "either": an edge counts as selected when either end is selected.
+  // "both": when labelers are selected the edge's labeler must be one of them, and likewise for statements.
+  const [selectionRule, setSelectionRule] = useState(() => readSavedSettings().selectionRule || 'either');
+  const selectionRuleRef = useRef(selectionRule);
+  selectionRuleRef.current = selectionRule;
+  const sourceIdsRef = useRef(new Set());
+  const selectionCacheRef = useRef({});
+
+  function isEdgeSelected(edge, selected) {
+    const cache = selectionCacheRef.current;
+    if (cache.selected !== selected || cache.sourceIds !== sourceIdsRef.current) {
+      const all = new Set(selected);
+      const sources = new Set(selected.filter(n => sourceIdsRef.current.has(n)));
+      const targets = new Set(selected.filter(n => !sourceIdsRef.current.has(n)));
+      selectionCacheRef.current = { selected, sourceIds: sourceIdsRef.current, all, sources, targets };
+    }
+    const { all, sources, targets } = selectionCacheRef.current;
+    const src = String(edge.source);
+    const tgt = String(edge.target);
+    if (selectionRuleRef.current !== 'both') return all.has(src) || all.has(tgt);
+    if (all.size === 0) return false;
+    return (sources.size === 0 || sources.has(src)) && (targets.size === 0 || targets.has(tgt));
+  }
+  legendLabelsRef.current = legendLabels;
+  legendIncludesLabelersRef.current = legendIncludesLabelers;
+
+  // Only hand-picked nodes are stored; nodes selected through the legend are rebuilt from the legend toggles
+  // after each draw, which keeps the cookie small however many nodes a label selects.
+  useEffect(() => {
+    const fromLegend = legendNodes(legendLabels, legendIncludesLabelers);
+    saveSettings({
+      hideUnselected,
+      selectionRule,
+      selectedNodes: selectedNodes.filter(n => !fromLegend.has(n)),
+      legendLabels,
+      legendIncludesLabelers,
+    });
+  }, [hideUnselected, selectedNodes, legendLabels, legendIncludesLabelers, selectionRule]);
+
+  function legendNodes(labels, includeLabelers, sides = includeLabelers ? ['targets', 'sources'] : ['targets']) {
+    const nodes = new Set();
+    labels.forEach(label => sides.forEach(side => {
+      (labelNodesRef.current[label]?.[side] || []).forEach(n => nodes.add(n));
+    }));
+    return nodes;
+  }
+
+  function toggleLegendLabel(label) {
+    const nodes = legendNodes([label], legendIncludesLabelers);
+    if (legendLabels.includes(label)) {
+      setLegendLabels(prev => prev.filter(l => l !== label));
+      setSelectedNodes(prev => prev.filter(n => !nodes.has(n)));
+    } else {
+      setLegendLabels(prev => [...prev, label]);
+      setSelectedNodes(prev => [...new Set([...prev, ...nodes])]);
+    }
+  }
+
+  function changeLegendIncludesLabelers(include) {
+    setLegendIncludesLabelers(include);
+    const labelers = legendNodes(legendLabels, true, ['sources']);
+    setSelectedNodes(prev => include
+      ? [...new Set([...prev, ...labelers])]
+      : prev.filter(n => !labelers.has(n)));
+  }
   const hideUnselectedRef = useRef(hideUnselected);
 
   useEffect(() => {
@@ -50,14 +137,14 @@ export default function Graph () {
       .transition()
       .style("stroke", d => colorScale(d.original.label))
       .style("stroke-width", d => {
-        const isSelected = selectedNodes.includes(String(d.original.source)) || selectedNodes.includes(String(d.original.target));
+        const isSelected = isEdgeSelected(d.original, selectedNodes);
         if (shouldHideUnselected && !isSelected) {
           return 0; // Hide unselected edges in hide mode
         }
         return isSelected ? d.thickness * 2 : d.thickness;
       })
       .style("opacity", d => {
-        const isSelected = selectedNodes.includes(String(d.original.source)) || selectedNodes.includes(String(d.original.target));
+        const isSelected = isEdgeSelected(d.original, selectedNodes);
         if (shouldHideUnselected && !isSelected) {
           return 0; // Hide unselected edges in hide mode
         }
@@ -77,7 +164,7 @@ export default function Graph () {
       .transition()
       .style("stroke", d => {
         // If this edge is connected to a selected node, keep its color
-        if (currentSelectedNodes.includes(String(d.original.source)) || currentSelectedNodes.includes(String(d.original.target))) {
+        if (isEdgeSelected(d.original, currentSelectedNodes)) {
           return colorScale(d.original.label);
         }
         // Otherwise, make it white (translucent)
@@ -85,13 +172,13 @@ export default function Graph () {
       })
       .style("stroke-width", d => {
         // If this edge is connected to a selected node, keep it visible
-        if (currentSelectedNodes.includes(String(d.original.source)) || currentSelectedNodes.includes(String(d.original.target))) {
+        if (isEdgeSelected(d.original, currentSelectedNodes)) {
           return d.thickness * 2;
         }
         return 0;
       })
       .style("opacity", d => {
-        if (currentSelectedNodes.includes(String(d.original.source)) || currentSelectedNodes.includes(String(d.original.target))) {
+        if (isEdgeSelected(d.original, currentSelectedNodes)) {
           return 0.5;
         }
         return 0;
@@ -117,14 +204,14 @@ export default function Graph () {
       .style("stroke", p => colorScale(p.original.label))
       .style("stroke-width", p => {
         // If connected to selected node, make it thicker
-        if (currentSelectedNodes.includes(String(p.original.source)) || currentSelectedNodes.includes(String(p.original.target))) {
+        if (isEdgeSelected(p.original, currentSelectedNodes)) {
           return p.thickness * 2;
         }
         return p.thickness;
       })
       .style("opacity", p => {
         // If connected to selected node, make it more opaque
-        if (currentSelectedNodes.includes(String(p.original.source)) || currentSelectedNodes.includes(String(p.original.target))) {
+        if (isEdgeSelected(p.original, currentSelectedNodes)) {
           return 1.0; // Full opacity for selected nodes
         }
         return 0.5; // Normal opacity for others
@@ -138,7 +225,14 @@ export default function Graph () {
     const textContent = d.values[0]?.original?.content || "No additional info available.";
     tooltip
       .style("visibility", "visible")
-      .html(`<strong>${d.key}</strong><br/>${textContent || "No additional info available."}`);
+      .html(
+        `<strong>${escapeHtml(d.key)}</strong><br/>${textContent || "No additional info available."}` +
+        `<hr style="margin:4px 0"/>` +
+        consensusSummaryHtml(d.values, colorScale, {
+          reversed: isLabelOrderReversed(config.sortingConf.lhs),
+          useWeighted: Boolean(config.consensusConf?.weighted),
+        })
+      );
 
     // If hide mode is enabled, don't apply hover effects
     if (shouldHideUnselected) return;
@@ -152,7 +246,7 @@ export default function Graph () {
       .transition()
       .style("stroke", p => {
         // If this edge is connected to a selected node, keep its color
-        if (currentSelectedNodes.includes(String(p.original.source)) || currentSelectedNodes.includes(String(p.original.target))) {
+        if (isEdgeSelected(p.original, currentSelectedNodes)) {
           return colorScale(p.original.label);
         }
         // Otherwise, make it white (translucent)
@@ -160,7 +254,7 @@ export default function Graph () {
       })
       .style("stroke-width", p => {
         // If this edge is connected to a selected node, keep it visible
-        if (currentSelectedNodes.includes(String(p.original.source)) || currentSelectedNodes.includes(String(p.original.target))) {
+        if (isEdgeSelected(p.original, currentSelectedNodes)) {
           return p.thickness * 2; // Thicker for selected nodes
         }
         // Otherwise, hide it
@@ -168,7 +262,7 @@ export default function Graph () {
       })
       .style("opacity", p => {
         // If this edge is connected to a selected node, keep it visible
-        if (currentSelectedNodes.includes(String(p.original.source)) || currentSelectedNodes.includes(String(p.original.target))) {
+        if (isEdgeSelected(p.original, currentSelectedNodes)) {
           return 0.5; // Or 1.0 if you want them fully opaque
         }
         // Otherwise, hide it
@@ -190,7 +284,8 @@ export default function Graph () {
      detectedWidth = result.width;
   }
 
-  const tooltip = d3.select("body").append("div")
+  // One shared tooltip; re-renders reuse it so stale tooltips from earlier draws can't stay visible
+  const tooltip = d3.select("body").selectAll("div.svg-tooltip").data([null]).join("div")
     .attr("class", "svg-tooltip")
     .style("position", "absolute")
     .style("visibility", "hidden")
@@ -216,7 +311,7 @@ export default function Graph () {
     let currentScale = config.zoomLevel
     const layout = d3Bipartite(
             lhsAvailibleSorting[config.sortingConf.lhs],
-            rhsAvailibleSorting[config.sortingConf.rhs],
+            rhsSortFor(config.sortingConf.rhs, config.consensusConf?.weighted),
             currentScale
     )
       .width(width * gamma)
@@ -286,14 +381,14 @@ export default function Graph () {
       .attr('stroke-width', d => d.thickness)
       // Apply initial styles based on selection and hide mode
       .style("opacity", d => {
-        const isSelected = currentSelectedNodes.includes(String(d.original.source)) || currentSelectedNodes.includes(String(d.original.target));
+        const isSelected = isEdgeSelected(d.original, currentSelectedNodes);
         if (hideUnselectedRef.current && !isSelected) {
           return 0; // Hide unselected edges
         }
         return isSelected ? 1.0 : 0.5;
       })
       .style("stroke-width", d => {
-        const isSelected = currentSelectedNodes.includes(String(d.original.source)) || currentSelectedNodes.includes(String(d.original.target));
+        const isSelected = isEdgeSelected(d.original, currentSelectedNodes);
         if (hideUnselectedRef.current && !isSelected) {
           return 0; // Hide unselected edges
         }
@@ -345,6 +440,53 @@ srclabelGroups.append('text')
   .attr('fill', 'black')
   .text(d => d.key);
 
+// 2b. Stacked label-share bar to the left of each username; lives in the label group so it zooms with the text.
+// Offset by the widest username so all bars line up in one column.
+const maxSrcTextWidth = d3.max(srclabelGroups.select('text').nodes(), n => n.getComputedTextLength()) || 0;
+const barX = -(maxSrcTextWidth + LABEL_BAR_GAP + LABEL_BAR_WIDTH);
+// Bars and tooltips list labels most -> least chosen, flipped for the "reverse most chosen label" sorts
+const labelOrderReversed = isLabelOrderReversed(config.sortingConf.lhs);
+srclabelGroups.each(function (d) {
+  const group = d3.select(this);
+  const tallies = labelTallies(d.values);
+  const segments = labelBarSegments(tallies, rankLabels(tallies, labelOrderReversed));
+  const bar = group.append('g')
+    .attr('class', 'lhs-label-bar')
+    .attr('transform', `translate(${barX}, ${-LABEL_BAR_HEIGHT / 2})`);
+  bar.selectAll('rect.lhs-label-bar-segment')
+    .data(segments)
+    .enter().append('rect')
+    .attr('class', 'lhs-label-bar-segment')
+    .attr('x', s => s.x)
+    .attr('y', 0)
+    .attr('width', s => s.width)
+    .attr('height', LABEL_BAR_HEIGHT)
+    .attr('fill', s => colorScale(s.label));
+  bar.append('rect')
+    .attr('width', LABEL_BAR_WIDTH)
+    .attr('height', LABEL_BAR_HEIGHT)
+    .attr('fill', 'none')
+    .attr('stroke', '#333')
+    .attr('stroke-width', 0.5);
+  bar
+    .on("mouseenter.labelbar", (event) => {
+      const rows = segments.map(s =>
+        `<span style="color:${colorScale(s.label)}">&#9632;</span> ${escapeHtml(s.label)}: ${s.count} (${(100 * s.share).toFixed(1)}%)`
+      ).join('<br/>');
+      tooltip
+        .html(`<strong>${escapeHtml(d.key)}</strong> (${d.values.length} labels)<br/>${rows}`)
+        .style("visibility", "visible")
+        .style("top", (event.pageY - 10) + "px")
+        .style("left", (event.pageX + 15) + "px");
+    })
+    .on("mousemove.labelbar", (event) => {
+      tooltip
+        .style("top", (event.pageY - 10) + "px")
+        .style("left", (event.pageX + 15) + "px");
+    })
+    .on("mouseleave.labelbar", () => tooltip.style("visibility", "hidden"));
+});
+
 // 3. Attach the events to the group
 srclabelGroups
   .on("mouseenter", (event, d) => doSth(event, d, rawData, svg, colorScale))
@@ -369,22 +511,26 @@ const tgtlabels = container.append('g')
   // Move the group to the target position
   .attr('transform', d => `translate(${d.x}, ${d.y + d.height/2})`);
 
+const weightedConsensus = Boolean(config.consensusConf?.weighted);
 var itemIdxToConcensus = {}
 tgtlabels.each(d => {
-    const itemIdx = d.key
-    const edges = d.values
-    const originalEdges = edges.map(e => e.original)
-    const originalLabels = originalEdges.map(e => e.label)
-    const freqs = originalLabels.reduce((countMap, edge) => {
-      countMap[edge] = (countMap[edge] || 0) + 1;
-      return countMap;
-    }, {})
-    const entries = Object.entries(freqs)
-    const highestEntry = [...entries].reduce((maxEntry, currentEntry) => {
-        return currentEntry[1] > maxEntry[1] ? currentEntry : maxEntry;
-    });
-    itemIdxToConcensus[itemIdx] = highestEntry[0]
+    itemIdxToConcensus[d.key] = consensusLabel(d.values, weightedConsensus)
 })
+
+const labelNodes = {};
+const addLabelNode = (label, id, side) => {
+  labelNodes[label] = labelNodes[label] || { targets: new Set(), sources: new Set() };
+  labelNodes[label][side].add(String(id));
+};
+targets.forEach(d => addLabelNode(itemIdxToConcensus[d.key], d.key, 'targets'));
+sources.forEach(d => addLabelNode(dominantLabel(d).label, d.key, 'sources'));
+labelNodesRef.current = labelNodes;
+sourceIdsRef.current = new Set(sources.map(d => String(d.key)));
+// Labels still toggled on in the legend also select matching nodes that appear after a redraw
+if (legendLabelsRef.current.length > 0) {
+  const legendSelected = legendNodes(legendLabelsRef.current, legendIncludesLabelersRef.current);
+  setSelectedNodes(prev => [...new Set([...prev, ...legendSelected])]);
+}
 
 // 2. Append the text to the groups
 const textElements = tgtlabels.append('text')
@@ -395,13 +541,10 @@ const textElements = tgtlabels.append('text')
   .attr('fill', 'black')
   .text(d => d.key);
 
-// 3. Append the rectangles using dynamic width
+// 3. Append the consensus squares, offset by the widest statement id so they line up in one column
+const maxTgtTextWidth = d3.max(textElements.nodes(), n => n.getComputedTextLength()) || 0;
 tgtlabels.append('rect')
-  .attr('x', function(d) {
-    // Finds the sibling text element and measures it
-    const textWidth = d3.select(this.parentNode).select('text').node().getComputedTextLength();
-    return textWidth + 10; // 10px gap
-  })
+  .attr('x', maxTgtTextWidth + 10) // 10px gap
   .attr('y', -10) // Center vertically (half of height 20)
   .attr('width', 20)
   .attr('height', 20)
@@ -522,15 +665,22 @@ srclabelGroups.attr('transform', d => {
   return `translate(${d.x - 15}, ${centerY}) scale(${labelScale}, ${labelScale / currentK})`;
 });
 
-  setConfig(prev => updateConfig("zoomLevel", currentK, prev));
+  // Identity zoom is the default, so it is stored as "no zoom" and doesn't keep the cookie alive
+  const zoomTransform = (currentK === 1 && e.transform.y === 0) ? undefined : { k: currentK, y: e.transform.y };
+  setConfig(prev => ({ ...updateConfig("zoomLevel", currentK, prev), zoomTransform }));
 
     }
     let zoom = d3.zoom()
       .scaleExtent([0.1, 10])
       .on('zoom', handleZoom)
 
+    zoomRef.current = zoom
     d3.select('svg')
         .call(zoom)
+    // Restore the remembered zoom (from the cookie or from before this redraw)
+    if (config.zoomTransform) {
+      d3.select('svg').call(zoom.transform, d3.zoomIdentity.translate(0, config.zoomTransform.y).scale(config.zoomTransform.k))
+    }
   }
 
   async function drawChart() {
@@ -645,7 +795,7 @@ srclabelGroups.attr('transform', d => {
   // (set by drawChart itself) or config.zoomLevel (set on every zoom tick).
   useEffect(()=>{
     drawChart()
-  }, [config.canvas, config.canvas.viewBox, config.data.api, config.sortingConf.lhs, config.sortingConf.rhs, config.filterConf.omitSkip, config.filterConf.timeRanges, config.filterConf.datetimeRanges, config.filterConf.leftRenderThreshold, config.filterConf.rightRenderThreshold])
+  }, [config.canvas, config.canvas.viewBox, config.data.api, config.sortingConf.lhs, config.sortingConf.rhs, config.consensusConf?.weighted, config.filterConf.omitSkip, config.filterConf.timeRanges, config.filterConf.datetimeRanges, config.filterConf.leftRenderThreshold, config.filterConf.rightRenderThreshold])
 
   useEffect(() => {
     // Update path styles whenever selectedNodes changes
@@ -659,10 +809,16 @@ srclabelGroups.attr('transform', d => {
     if (config.colorScale) {
       updatePathStyles(selectedNodes, config.colorScale);
     }
-  }, [hideUnselected, config.colorScale, selectedNodes]);
+  }, [hideUnselected, config.colorScale, selectedNodes, selectionRule]);
 
   return (
   <div>
+    <Legend
+      selectedLabels={legendLabels}
+      onToggle={toggleLegendLabel}
+      includeLabelers={legendIncludesLabelers}
+      onIncludeLabelersChange={changeLegendIncludesLabelers}
+    />
     <div style={{ marginBottom: '10px', display: 'flex', gap: '10px' }}>
       <Button
         variant={hideUnselected ? "primary" : "outline-primary"}
@@ -675,12 +831,13 @@ srclabelGroups.attr('transform', d => {
           }
         }}
       >
-        {hideUnselected ? "� Hide Unselected" : "Hide Unselected"}
+        {hideUnselected ? "\u2713 Hide Unselected" : "Hide Unselected"}
       </Button>
       <Button
         variant="outline-secondary"
         onClick={() => {
           setSelectedNodes([]);
+          setLegendLabels([]);
           // Update visual styles immediately
           if (config.colorScale) {
             updatePathStyles([], config.colorScale);
@@ -689,7 +846,81 @@ srclabelGroups.attr('transform', d => {
       >
         Reset Selections
       </Button>
+      <Form.Select
+        size="sm"
+        style={{ width: 'auto' }}
+        aria-label="Which edges count as selected"
+        title="Which edges are highlighted, and kept by Hide Unselected"
+        value={selectionRule}
+        onChange={e => setSelectionRule(e.target.value)}
+      >
+        <option value="either">Edges: either end selected</option>
+        <option value="both">Edges: both ends selected</option>
+      </Form.Select>
+      <OverlayTrigger
+        trigger={['hover', 'focus']}
+        placement="bottom-start"
+        overlay={
+          <Popover id="selection-help">
+            <Popover.Header as="h6">What gets hidden?</Popover.Header>
+            <Popover.Body>
+      Click labelers (left) or statements (right) to select them; the legend buttons select by label.
+      Edges counted as selected are drawn thicker; <strong>Hide Unselected</strong> hides every other edge
+      (nothing is hidden from the data or the other tabs, and it has no effect until something is selected).{' '}
+      {selectionRule === 'both'
+        ? <>With <em>both ends selected</em>, an edge stays only if it leads to one of the selected statements
+            (when any are selected) <em>and</em> comes from one of the selected labelers (when any are selected),
+            e.g. NFS in the legend keeps just the NFS labelers' edges into NFS-consensus statements.</>
+        : <>With <em>either end selected</em>, an edge stays if its labeler <em>or</em> its statement is selected,
+            so a selected labeler keeps all of their edges, including those into statements that are not selected.</>}
+            </Popover.Body>
+          </Popover>
+        }
+      >
+        <span
+          role="img"
+          tabIndex={0}
+          aria-label="Help: what Hide Unselected hides"
+          className="help-icon"
+        >?</span>
+      </OverlayTrigger>
+      <Button variant="outline-dark" onClick={() => setShowConfig(true)}>
+        &#9881; Configuration
+      </Button>
     </div>
+    <Offcanvas show={showConfig} onHide={() => setShowConfig(false)} placement="end" className="config-drawer">
+      <Offcanvas.Header closeButton>
+        <Offcanvas.Title>Configuration</Offcanvas.Title>
+      </Offcanvas.Header>
+      <Offcanvas.Body>
+        <p className="text-muted small">
+          Settings, selections and zoom are remembered in a browser cookie for this version of the app.
+        </p>
+        <Button
+          variant="outline-danger"
+          size="sm"
+          className="mb-3"
+          onClick={() => {
+            clearSavedSettings();
+            setSelectedNodes([]);
+            setHideUnselected(false);
+            setLegendLabels([]);
+            setLegendIncludesLabelers(true);
+            setSelectionRule('either');
+            setConfig(prev => ({ ...prev, ...pickConfigSettings(defaultConfig()) }));
+            if (zoomRef.current) d3.select('svg').call(zoomRef.current.transform, d3.zoomIdentity);
+            setShowConfig(false);
+          }}
+        >
+          Reset saved settings
+        </Button>
+        <GraphConfig onApply={() => setShowConfig(false)} />
+        <TimeRanges />
+        <DateTimeRanges />
+        <Download />
+        <Upload />
+      </Offcanvas.Body>
+    </Offcanvas>
     <div className="container">
       <ShowModal
         title={"No Data"}

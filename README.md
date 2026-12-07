@@ -35,7 +35,57 @@ EOF
 
 3. In a new terminal source the `.env` file and run `python3 app.py`
 
-4. Run `npm install && npm start` in the react frontend folder and view the visualization
+4. Run `npm install && npm start` in the react frontend folder and view the visualization.
+   To tag the build with the current commit (see below), run `REACT_APP_GIT_SHA=$(git rev-parse HEAD) npm start`.
+
+# Configuration & saved settings
+
+All settings live on the **Graph** tab (there is no separate Configuration tab):
+
+- **⚙ Configuration** (next to *Hide Unselected* / *Reset Selections*) opens a side drawer with the sorting,
+  threshold, skip, consensus, DB/API, time-range and date-time-range settings, plus config download/upload.
+  Click **Apply** to redraw the graph; time and date-time ranges apply as soon as they are edited.
+- **RHS Consensus** chooses how the colored square next to each statement is decided, and therefore the
+  *label consensus* sorts and the legend selection: *unweighted* (most labels) or *quality-weighted* (each label
+  counts by its labeler's `user_quality_score`; labelers with `-1`, i.e. not enough gold data, are ignored, and a
+  statement with no scored labelers falls back to unweighted). Ties go to the alphabetically first label.
+- The **legend** labels are toggle buttons (a filled button with a ✓ is selected). Clicking one selects every
+  statement whose consensus square has that label and, with *also select labelers whose most chosen label
+  matches* on, every labeler whose most chosen label is that label. Clicking it again deselects those nodes.
+- The **Edges** dropdown next to *Reset Selections* decides which edges count as selected (highlighted, and kept
+  by *Hide Unselected*): *either end selected* (default), or *both ends selected*, where an edge must lead to a
+  selected statement when any statements are selected and come from a selected labeler when any labelers are
+  selected. For example, with the NFS legend button on and *both ends*, only edges from the matching labelers
+  into NFS-consensus statements remain.
+
+## Remembered settings (cookie)
+
+The app remembers your view in a browser cookie named `bigava_config`, so a reload or later visit restores it:
+
+- what is remembered: LHS/RHS sorting, consensus mode, thresholds, *Omit Skips*, time and date-time ranges,
+  target sample dataset, zoom, *Hide Unselected*, the *Edges* rule, selected nodes and legend toggles. DB/API settings and the
+  join query are **not** stored (the query alone exceeds the ~4KB cookie limit, and the server's env file should
+  decide them).
+- it is saved automatically whenever one of those changes, and removed when everything is back to defaults.
+  It expires after 180 days and is scoped to the app's path (e.g. `/bigava`).
+- to stay within the size limit, only nodes you clicked yourself are stored; nodes selected through the legend
+  are not stored individually but re-selected from the stored legend toggles on the next load. If the
+  hand-picked nodes alone would still exceed the limit (roughly 250 statements or 200 labelers), they are dropped
+  from the cookie with a console warning.
+- **Reset saved settings** (top of the Configuration drawer) deletes the cookie and restores the defaults.
+
+**Forced refresh on new versions:** the cookie stores the commit SHA of the build that wrote it. When the
+deployed UI was built from a different commit, the cookie is discarded on load and the defaults are used. The
+SHA comes from `REACT_APP_GIT_SHA` at build time (`dev` when unset). The UI container cannot see the repository's
+`.git`, so `docker-compose.yml` passes `REACT_APP_GIT_SHA: ${GIT_SHA:-dev}`; when deploying run
+
+```
+export GIT_SHA=$(git rev-parse HEAD)
+docker compose up -d   # the react-d3 service rebuilds the UI on start
+```
+
+Uncommitted changes don't change the SHA, so remembered settings survive local edits until the next commit is
+deployed.
 
 References:
   - https://observablehq.com/@sophietalbot/bipartite-graph-of-virtual-water-trade-wheat/2

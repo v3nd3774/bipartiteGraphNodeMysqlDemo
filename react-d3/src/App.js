@@ -1,23 +1,27 @@
 import {useState, useEffect} from 'react';
 import * as d3 from "d3";
 import './App.css';
-import TimeRanges from './TimeRanges';
-import DateTimeRanges from './DateTimeRanges';
 import Graph from './Graph';
 import DataTable from './DataTable';
 import SummaryStats from './SummaryStats';
-import GraphConfig from './GraphConfig';
 import About from './About';
-import { defaults, GraphContext } from './GraphContext';
+import { GraphContext } from './GraphContext';
+import { applySavedConfig, defaultConfig, pickConfigSettings, saveSettings } from './SavedSettings';
 import { Tab, Tabs, TabList, TabPanel } from 'react-tabs';
 import 'react-tabs/style/react-tabs.css';
 import Header from './Header'
 import Legend from './Legend'
-import Download from './Download'
-import Upload from './Upload'
 
 function App() {
-  const [config, setConfig] = useState(defaults)
+  const [config, setConfig] = useState(() => applySavedConfig(defaultConfig()))
+  const savedSettingsJson = JSON.stringify(pickConfigSettings(config))
+
+  // Remember view settings whenever they change (see "Configuration & saved settings" in the README)
+  useEffect(() => {
+    if (!config.isLoaded) return;
+    const timer = setTimeout(() => saveSettings(JSON.parse(savedSettingsJson)), 300);
+    return () => clearTimeout(timer);
+  }, [config.isLoaded, savedSettingsJson]);
 
   const header = (<Header/>);
 
@@ -52,11 +56,9 @@ function App() {
           <Tab>Graph</Tab>
           <Tab>Summary Statistics</Tab>
           <Tab>Table</Tab>
-          <Tab>Configuration</Tab>
           <Tab>About</Tab>
         </TabList>
         <TabPanel>
-          <Legend/>
           <Graph/>
         </TabPanel>
         <TabPanel>
@@ -65,13 +67,6 @@ function App() {
         <TabPanel>
           <Legend/>
           <DataTable/>
-        </TabPanel>
-        <TabPanel>
-          <GraphConfig/>
-          <TimeRanges/>
-          <DateTimeRanges/>
-          <Download/>
-          <Upload/>
         </TabPanel>
         <TabPanel>
           <About/>

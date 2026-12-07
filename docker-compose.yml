@@ -46,6 +46,7 @@ services:
       MYSQL_LABELEE_ID_COLUMN: ${MYSQL_LABELEE_ID_COLUMN}
       MYSQL_LABELEE_CONTENT_COLUMN: ${MYSQL_LABELEE_CONTENT_COLUMN}
       MYSQL_TIME_COLUMN: ${MYSQL_TIME_COLUMN}
+      MYSQL_SKIP_LABEL: ${MYSQL_SKIP_LABEL:-skip}
       DEBUG: ${DEBUG}
       MYSQL_OUTPUT_TIME_FORMAT: ${MYSQL_OUTPUT_TIME_FORMAT}
       CSV_SAMPLE_FILEPATHS: ${CSV_DOCKER_SAMPLE_FILEPATHS}
@@ -73,6 +74,8 @@ services:
       - "3000:3000"
     environment:
       REACT_APP_API_URL: http://db-interface:5000
+      # Commit the UI was built from; saved-settings cookies from other commits are discarded (see README)
+      REACT_APP_GIT_SHA: ${GIT_SHA:-dev}
     depends_on:
       - db-interface
     volumes:

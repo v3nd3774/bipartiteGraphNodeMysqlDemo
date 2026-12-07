@@ -27,3 +27,30 @@ div.rhs-node-unique-cnts-dropdown > p.rhs-unique-percentage, div.lhs-node-unique
     left: -114px;
     margin:0;
 }
+p.rhs-content {
+    margin: 0 40px 8px 40px;
+}
+div.summary-tooltip {
+    position: absolute;
+    background-color: rgba(0, 0, 0, 0.85);
+    color: #fff;
+    padding: 10px;
+    border-radius: 4px;
+    font-family: arial;
+    font-size: 14px;
+    max-width: 420px;
+    pointer-events: none;
+    z-index: 1000;
+}
+span.summary-help {
+    margin-left: 6px;
+    vertical-align: middle;
+    display: inline-flex;
+}
+rect.summary-segment:hover {
+    stroke: black;
+    stroke-width: 1px;
+}
+div.rhs-node-unique-cnts-dropdown > p.rhs-unique-percentage, div.lhs-node-unique-cnts-dropdown > p.lhs-unique-percentage {
+    cursor: help;
+}

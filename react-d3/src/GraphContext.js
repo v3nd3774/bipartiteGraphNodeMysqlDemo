@@ -52,6 +52,9 @@ export function subtractOneDay(date) {
         lhs: "alphabetical labeler",
         rhs: "numerical id"
   },
+  consensusConf: {
+        weighted: false
+  },
   filterConf: {
         omitSkip: true,
         timeRanges: [
