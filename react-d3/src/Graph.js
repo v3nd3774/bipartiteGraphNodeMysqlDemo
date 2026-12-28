@@ -21,10 +21,13 @@ import { d3Bipartite } from './d3Bipartite';
 import { updateConfig } from './Utility.js';
 import { lhsAvailibleSorting, rhsSortFor, dominantLabel } from './Sorting';
 import Legend from './Legend';
-import { labelBarSegments, labelBarHtml, consensusSummaryHtml, escapeHtml, LABEL_BAR_WIDTH, LABEL_BAR_HEIGHT, LABEL_BAR_GAP } from './LabelBar';
-import { consensusLabel, labelTallies, rankLabels, tallyTotal, isLabelOrderReversed } from './Consensus';
+import { labelBarSegments, consensusSummaryHtml, screeningSummaryHtml, escapeHtml, LABEL_BAR_WIDTH, LABEL_BAR_HEIGHT, LABEL_BAR_GAP } from './LabelBar';
+import { barLabelOrder, consensusLabel, labelTallies } from './Consensus';
+import { columnMaxWidth, tooltipPosition } from './TooltipPosition';
 import { genTRFilter, genDTRFilter } from './TimeFilters';
 import './Graph.css';
+
+const TOOLTIP_MAX_WIDTH = "300px";
 
 // http://www.d3noob.org/2013/01/using-multiple-axes-for-d3js-graph.html
 // https://github.com/ilyabo/d3-bipartite/blob/master/src/index.js#L46
@@ -58,6 +61,9 @@ export default function Graph () {
   const selectionRuleRef = useRef(selectionRule);
   selectionRuleRef.current = selectionRule;
   const sourceIdsRef = useRef(new Set());
+  // Per-labeler screening answers from the API ({ labeler: { knownLabel: { chosenLabel: count } } }); absent when
+  // the API has no screening query configured.
+  const screeningRef = useRef(undefined);
   const selectionCacheRef = useRef({});
 
   function isEdgeSelected(edge, selected) {
@@ -192,11 +198,10 @@ export default function Graph () {
       .style("opacity", 0.5);
   }
   function stopDoSthTgt(event, d, rawData, svg, colorScale) {
+    tooltip.style("visibility", "hidden");
     // If hide mode is enabled, don't reset to normal opacity
     if (hideUnselectedRef.current) return;
     const currentSelectedNodes = selectedNodesRef.current;
-    // --- 1. Tooltip Logic ---
-    tooltip.style("visibility", "hidden");
 
     // --- 2. Reset Paths ---
     d3.select("svg").selectAll("g path")
@@ -217,22 +222,42 @@ export default function Graph () {
         return 0.5; // Normal opacity for others
       });
   }
-  function doSthTgt(event, d, rawData, svg, colorScale) {
+  // Shows the shared tooltip beside `element`, on the side away from its edges (see TooltipPosition)
+  function showTooltipBeside(html, element, side) {
+    tooltip.html(html).style("max-width", TOOLTIP_MAX_WIDTH).style("left", "0px").style("top", "0px").style("visibility", "visible");
+    const nodeRect = element.getBoundingClientRect();
+    const viewport = { width: document.documentElement.clientWidth, height: window.innerHeight };
+    let tip = tooltip.node().getBoundingClientRect();
+    let { left, top, placement } = tooltipPosition(nodeRect, tip, viewport, side);
+    const narrow = columnMaxWidth(nodeRect, viewport, side);
+    // Stacked above/below the node: keep it within the node's column, off the edges, when the column allows
+    if (placement !== 'left' && placement !== 'right' && narrow && narrow < tip.width) {
+      tooltip.style("max-width", `${narrow}px`);
+      tip = tooltip.node().getBoundingClientRect();
+      ({ left, top } = tooltipPosition(nodeRect, tip, viewport, side));
+    }
+    tooltip
+      .style("left", `${left + window.scrollX}px`)
+      .style("top", `${top + window.scrollY}px`);
+  }
+
+  function doSthTgt(event, d, rawData, svg, colorScale, labelCount) {
     const currentSelectedNodes = selectedNodesRef.current;
     // If hide mode is enabled, still show tooltip but don't apply hover effects
     const shouldHideUnselected = hideUnselectedRef.current;
     // --- 1. Tooltip Logic ---
     const textContent = d.values[0]?.original?.content || "No additional info available.";
-    tooltip
-      .style("visibility", "visible")
-      .html(
-        `<strong>${escapeHtml(d.key)}</strong><br/>${textContent || "No additional info available."}` +
-        `<hr style="margin:4px 0"/>` +
-        consensusSummaryHtml(d.values, colorScale, {
-          reversed: isLabelOrderReversed(config.sortingConf.lhs),
-          useWeighted: Boolean(config.consensusConf?.weighted),
-        })
-      );
+    showTooltipBeside(
+      `<strong>${escapeHtml(d.key)}</strong><br/>${escapeHtml(textContent)}` +
+      `<hr style="margin:4px 0"/>` +
+      consensusSummaryHtml(d.values, colorScale, {
+        sortingConf: config.sortingConf,
+        useWeighted: Boolean(config.consensusConf?.weighted),
+        labelCount,
+      }),
+      event.currentTarget,
+      'rhs'
+    );
 
     // If hide mode is enabled, don't apply hover effects
     if (shouldHideUnselected) return;
@@ -295,7 +320,7 @@ export default function Graph () {
     .style("border-radius", "4px")
     .style("font-family", "arial")
     .style("font-size", "14px")
-    .style("max-width", "300px") // Good for 1-3 sentences
+    .style("max-width", TOOLTIP_MAX_WIDTH) // Good for 1-3 sentences
     .style("pointer-events", "none")
     .style("z-index", "1000");
 
@@ -444,12 +469,13 @@ srclabelGroups.append('text')
 // Offset by the widest username so all bars line up in one column.
 const maxSrcTextWidth = d3.max(srclabelGroups.select('text').nodes(), n => n.getComputedTextLength()) || 0;
 const barX = -(maxSrcTextWidth + LABEL_BAR_GAP + LABEL_BAR_WIDTH);
-// Bars and tooltips list labels most -> least chosen, flipped for the "reverse most chosen label" sorts
-const labelOrderReversed = isLabelOrderReversed(config.sortingConf.lhs);
+// Segment order follows the configured bar order: the same fixed label order for everyone by default
+const lhsSegments = new Map();
 srclabelGroups.each(function (d) {
   const group = d3.select(this);
   const tallies = labelTallies(d.values);
-  const segments = labelBarSegments(tallies, rankLabels(tallies, labelOrderReversed));
+  const segments = labelBarSegments(tallies, barLabelOrder(tallies, config.sortingConf));
+  lhsSegments.set(d.key, segments);
   const bar = group.append('g')
     .attr('class', 'lhs-label-bar')
     .attr('transform', `translate(${barX}, ${-LABEL_BAR_HEIGHT / 2})`);
@@ -468,29 +494,30 @@ srclabelGroups.each(function (d) {
     .attr('fill', 'none')
     .attr('stroke', '#333')
     .attr('stroke-width', 0.5);
-  bar
-    .on("mouseenter.labelbar", (event) => {
-      const rows = segments.map(s =>
-        `<span style="color:${colorScale(s.label)}">&#9632;</span> ${escapeHtml(s.label)}: ${s.count} (${(100 * s.share).toFixed(1)}%)`
-      ).join('<br/>');
-      tooltip
-        .html(`<strong>${escapeHtml(d.key)}</strong> (${d.values.length} labels)<br/>${rows}`)
-        .style("visibility", "visible")
-        .style("top", (event.pageY - 10) + "px")
-        .style("left", (event.pageX + 15) + "px");
-    })
-    .on("mousemove.labelbar", (event) => {
-      tooltip
-        .style("top", (event.pageY - 10) + "px")
-        .style("left", (event.pageX + 15) + "px");
-    })
-    .on("mouseleave.labelbar", () => tooltip.style("visibility", "hidden"));
 });
 
-// 3. Attach the events to the group
+function lhsTooltipHtml(d) {
+  const segments = lhsSegments.get(d.key) || [];
+  const score = Number(d.values[0]?.original?.user_quality_score);
+  const quality = Number.isFinite(score) && score >= 0 ? score.toFixed(3) : "none";
+  const rows = segments.map(s =>
+    `<span style="color:${colorScale(s.label)}">&#9632;</span> ${escapeHtml(s.label)}: ${s.count} (${(100 * s.share).toFixed(1)}%)`
+  ).join('<br/>');
+  const screening = screeningRef.current;
+  return `<strong>${escapeHtml(d.key)}</strong> (${d.values.length} labels)<br/>Quality score: ${quality}<br/>${rows}` +
+    (screening === undefined ? "" : screeningSummaryHtml(screening[d.key], colorScale, { sortingConf: config.sortingConf }));
+}
+
+// 3. Attach the events to the group; the tooltip covers the name and the bar
 srclabelGroups
-  .on("mouseenter", (event, d) => doSth(event, d, rawData, svg, colorScale))
-  .on("mouseleave", (event, d) => stopDoSthTgt(event, d, rawData, svg, colorScale))
+  .on("mouseenter", (event, d) => {
+    showTooltipBeside(lhsTooltipHtml(d), event.currentTarget, 'lhs');
+    doSth(event, d, rawData, svg, colorScale);
+  })
+  .on("mouseleave", (event, d) => {
+    tooltip.style("visibility", "hidden");
+    stopDoSthTgt(event, d, rawData, svg, colorScale);
+  })
   .on("click.selection", (event, d) => {
     event.stopPropagation();
     const nodeId = String(d.key);
@@ -551,14 +578,9 @@ tgtlabels.append('rect')
   .attr('fill', d => colorScale(itemIdxToConcensus[d.key]));
 
 // 4. Re-attach events to the group so the whole area is interactive
+const labelCount = new Set(rawData.map(row => String(row.label))).size;
 tgtlabels
-  .on("mouseenter", (event, d) => doSthTgt(event, d, rawData, svg, colorScale))
-  .on("mousemove", (event) => {
-    // Keeps the tooltip following the cursor
-    tooltip
-      .style("top", (event.pageY - 10) + "px")
-      .style("left", (event.pageX - 330) + "px");
-  })
+  .on("mouseenter", (event, d) => doSthTgt(event, d, rawData, svg, colorScale, labelCount))
   .on("mouseleave", (event, d) => stopDoSthTgt(event, d, rawData, svg, colorScale))
   .on("click", (event, d) => {
     event.stopPropagation();
@@ -695,6 +717,8 @@ srclabelGroups.attr('transform', d => {
             "LHSThresh": config.filterConf.leftRenderThreshold,
             "RHSThresh": config.filterConf.rightRenderThreshold,
             "OmitSkip": config.filterConf.omitSkip,
+            "DiversityMin": config.filterConf.diversityMin ?? 0,
+            "DiversityMax": config.filterConf.diversityMax ?? 1,
             "TimeFilters": JSON.stringify({
                 "time_filters": config.filterConf.timeRanges.map(
                     function (range) {
@@ -771,6 +795,7 @@ srclabelGroups.attr('transform', d => {
            return d;
         }
         const rawData = reactData.data
+        screeningRef.current = reactData.screening
         const dataForConsideration = rawData.map(function (d) {
             var out = {}
             for(var k in d) out[k] = d[k]
@@ -795,7 +820,7 @@ srclabelGroups.attr('transform', d => {
   // (set by drawChart itself) or config.zoomLevel (set on every zoom tick).
   useEffect(()=>{
     drawChart()
-  }, [config.canvas, config.canvas.viewBox, config.data.api, config.sortingConf.lhs, config.sortingConf.rhs, config.consensusConf?.weighted, config.filterConf.omitSkip, config.filterConf.timeRanges, config.filterConf.datetimeRanges, config.filterConf.leftRenderThreshold, config.filterConf.rightRenderThreshold])
+  }, [config.canvas, config.canvas.viewBox, config.data.api, config.sortingConf.lhs, config.sortingConf.rhs, config.sortingConf.barOrder, config.consensusConf?.weighted, config.filterConf.omitSkip, config.filterConf.timeRanges, config.filterConf.datetimeRanges, config.filterConf.leftRenderThreshold, config.filterConf.rightRenderThreshold, config.filterConf.diversityMin, config.filterConf.diversityMax])
 
   useEffect(() => {
     // Update path styles whenever selectedNodes changes

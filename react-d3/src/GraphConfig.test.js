@@ -61,10 +61,23 @@ test('numeric fields accept any text while typing and are validated when applied
 });
 
 test('validateNumericFields reports missing, non-numeric and out-of-range values per field', () => {
-  expect(validateNumericFields({ leftRenderThreshold: '0', rightRenderThreshold: '6', port: '443' })).toEqual({});
-  expect(validateNumericFields({ leftRenderThreshold: ' ', rightRenderThreshold: '-1', port: '70000' })).toEqual({
+  const diversity = { diversityMin: '0', diversityMax: '1' };
+  expect(validateNumericFields({ leftRenderThreshold: '0', rightRenderThreshold: '6', port: '443', ...diversity })).toEqual({});
+  expect(validateNumericFields({ leftRenderThreshold: ' ', rightRenderThreshold: '-1', port: '70000', ...diversity })).toEqual({
     leftRenderThreshold: 'LHS Threshold is required: enter a whole number 0 or more.',
     rightRenderThreshold: 'RHS Threshold must be 0 or more.',
     port: 'Port must be between 1 and 65535.',
+  });
+});
+
+test('validateNumericFields accepts decimal label diversity bounds and requires min <= max', () => {
+  const base = { leftRenderThreshold: '0', rightRenderThreshold: '0', port: '443' };
+  expect(validateNumericFields({ ...base, diversityMin: '.25', diversityMax: '0.8' })).toEqual({});
+  expect(validateNumericFields({ ...base, diversityMin: 'abc', diversityMax: '1.5' })).toEqual({
+    diversityMin: '"abc" is not a number; enter a number between 0 and 1.',
+    diversityMax: 'Max label diversity must be between 0 and 1.',
+  });
+  expect(validateNumericFields({ ...base, diversityMin: '0.7', diversityMax: '0.3' })).toEqual({
+    diversityMax: 'Max label diversity must be at least the min.',
   });
 });

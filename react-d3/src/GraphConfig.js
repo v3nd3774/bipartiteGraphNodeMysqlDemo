@@ -4,28 +4,36 @@ import Form from 'react-bootstrap/Form';
 import ShowModal from './ShowModal';
 import { GraphContext } from './GraphContext';
 import { updateConfig } from './Utility.js';
-import { lhsAvailibleSorting, rhsAvailibleSorting } from './Sorting.js';
+import { lhsAvailibleSorting, rhsAvailibleSorting, lhsSortDescriptions, rhsSortDescriptions } from './Sorting.js';
+import { BAR_ORDERS } from './Consensus';
+import ConfigHelp, { helpImage } from './ConfigHelp';
 
 // Numeric fields are edited as free text and only validated when the form is applied
 export const NUMERIC_FIELDS = {
   leftRenderThreshold: { label: "LHS Threshold", min: 0 },
   rightRenderThreshold: { label: "RHS Threshold", min: 0 },
+  diversityMin: { label: "Min label diversity", min: 0, max: 1, decimal: true },
+  diversityMax: { label: "Max label diversity", min: 0, max: 1, decimal: true },
   port: { label: "Port", min: 1, max: 65535 },
 };
 
 export function validateNumericFields(drafts) {
   const errors = {};
-  Object.entries(NUMERIC_FIELDS).forEach(([key, { label, min, max }]) => {
+  Object.entries(NUMERIC_FIELDS).forEach(([key, { label, min, max, decimal }]) => {
     const text = String(drafts[key] ?? "").trim();
     const range = max === undefined ? `${min} or more` : `between ${min} and ${max}`;
+    const kind = decimal ? "a number" : "a whole number";
     if (text === "") {
-      errors[key] = `${label} is required: enter a whole number ${range}.`;
-    } else if (!/^-?\d+$/.test(text)) {
-      errors[key] = `"${text}" is not a whole number; enter a whole number ${range}.`;
+      errors[key] = `${label} is required: enter ${kind} ${range}.`;
+    } else if (!(decimal ? /^-?(\d+\.?\d*|\.\d+)$/ : /^-?\d+$/).test(text)) {
+      errors[key] = `"${text}" is not ${kind}; enter ${kind} ${range}.`;
     } else if (Number(text) < min || (max !== undefined && Number(text) > max)) {
       errors[key] = `${label} must be ${range}.`;
     }
   });
+  if (!errors.diversityMin && !errors.diversityMax && Number(drafts.diversityMin) > Number(drafts.diversityMax)) {
+    errors.diversityMax = "Max label diversity must be at least the min.";
+  }
   return errors;
 }
 
@@ -43,6 +51,7 @@ class GraphConfig extends Component {
     this.updateRHSThreshold = this.updateRHSThreshold.bind(this);
     this.updateOmitSkip = this.updateOmitSkip.bind(this);
     this.updateConsensus = this.updateConsensus.bind(this);
+    this.updateBarOrder = this.updateBarOrder.bind(this);
     this.updateDbName = this.updateDbName.bind(this);
     this.updateLabelCol = this.updateLabelCol.bind(this);
     this.updateLabelerCol = this.updateLabelerCol.bind(this);
@@ -66,6 +75,8 @@ class GraphConfig extends Component {
       drafts: {
         leftRenderThreshold: String(config.filterConf.leftRenderThreshold),
         rightRenderThreshold: String(config.filterConf.rightRenderThreshold),
+        diversityMin: String(config.filterConf.diversityMin ?? 0),
+        diversityMax: String(config.filterConf.diversityMax ?? 1),
         port: String(config.data.api.port),
       },
       errors: {},
@@ -96,6 +107,8 @@ class GraphConfig extends Component {
       ...state.filterConf,
       leftRenderThreshold: parseInt(drafts.leftRenderThreshold.trim(), 10),
       rightRenderThreshold: parseInt(drafts.rightRenderThreshold.trim(), 10),
+      diversityMin: Number(drafts.diversityMin.trim()),
+      diversityMax: Number(drafts.diversityMax.trim()),
     };
     const data = { ...state.data, api: { ...state.data.api, port: drafts.port.trim() } };
     if (this.props.onApply) {
@@ -164,6 +177,7 @@ class GraphConfig extends Component {
 
   updateLhs(e) { this.setState({ sortingConf: { ...this.state.sortingConf, lhs: e.target.value } }); }
   updateRhs(e) { this.setState({ sortingConf: { ...this.state.sortingConf, rhs: e.target.value } }); }
+  updateBarOrder(e) { this.setState({ sortingConf: { ...this.state.sortingConf, barOrder: e.target.value } }); }
 
   updateOmitSkip(e) {
     this.setState({ filterConf: { ...this.state.filterConf, omitSkip: e.target.checked } });
@@ -205,42 +219,108 @@ class GraphConfig extends Component {
         <Form noValidate className="form-horizontal row justify-content-center p-3" onSubmit={this.handleSubmit}>
           {/* Row 1: Sorting & Thresholds */}
           <Form.Group className="col-sm-2 mb-3">
-            <Form.Label>LHS Sorting</Form.Label>
+            <Form.Label>LHS Sorting
+              <ConfigHelp id="lhs-sort-help" title="LHS Sorting: order of the labelers, top to bottom"
+                options={lhsSortDescriptions} current={this.state.sortingConf.lhs}
+                image={helpImage('lhs-sort', this.state.sortingConf.lhs)} />
+            </Form.Label>
             <Form.Select value={this.state.sortingConf.lhs} onChange={this.updateLhs}>
-              {Object.keys(lhsAvailibleSorting).map(k => <option key={k} value={k}>{k}</option>)}
+              {Object.keys(lhsAvailibleSorting).map(k => <option key={k} value={k} title={lhsSortDescriptions[k]}>{k}</option>)}
             </Form.Select>
           </Form.Group>
 
           <Form.Group className="col-sm-2 mb-3">
-            <Form.Label>RHS Sorting</Form.Label>
+            <Form.Label>RHS Sorting
+              <ConfigHelp id="rhs-sort-help" title="RHS Sorting: order of the statements, top to bottom"
+                options={rhsSortDescriptions} current={this.state.sortingConf.rhs}
+                image={helpImage('rhs-sort', this.state.sortingConf.rhs)} />
+            </Form.Label>
             <Form.Select value={this.state.sortingConf.rhs} onChange={this.updateRhs}>
-              {Object.keys(rhsAvailibleSorting).map(k => <option key={k} value={k}>{k}</option>)}
+              {Object.keys(rhsAvailibleSorting).map(k => <option key={k} value={k} title={rhsSortDescriptions[k]}>{k}</option>)}
             </Form.Select>
           </Form.Group>
 
           <Form.Group className="col-sm-2 mb-3">
-            <Form.Label>LHS Threshold</Form.Label>
+            <Form.Label>Label Bar Order
+              <ConfigHelp id="bar-order-help" title="Label Bar Order: segment order in the labeler bars"
+                options={{
+                  [BAR_ORDERS.fixed]: "Every labeler's bar (and the tooltips) lists the labels in the same order, CFS, NFS, UFS, then any others alphabetically, so bars can be compared down the column.",
+                  [BAR_ORDERS.ranked]: "Each bar starts with that labeler's most chosen label; the reverse \"most chosen label\" sorts flip it to least chosen first.",
+                }}
+                current={BAR_ORDERS[this.state.sortingConf.barOrder || 'fixed']}
+                image={helpImage('bar-order', this.state.sortingConf.barOrder || 'fixed')} />
+            </Form.Label>
+            <Form.Select value={this.state.sortingConf.barOrder || 'fixed'} onChange={this.updateBarOrder}>
+              {Object.entries(BAR_ORDERS).map(([k, text]) => <option key={k} value={k}>{text}</option>)}
+            </Form.Select>
+          </Form.Group>
+
+          <Form.Group className="col-sm-2 mb-3">
+            <Form.Label>LHS Threshold
+              <ConfigHelp id="lhs-threshold-help" title="LHS Threshold">
+                Labelers with fewer labels than this are left out of the graph, along with their edges. Labels are counted before the time, skip and diversity filters.
+              </ConfigHelp>
+            </Form.Label>
             <Form.Control type="text" inputMode="numeric" name="leftRenderThreshold" value={this.state.drafts.leftRenderThreshold} onChange={this.updateLHSThreshold} isInvalid={Boolean(this.state.errors.leftRenderThreshold)} />
             <Form.Control.Feedback type="invalid">{this.state.errors.leftRenderThreshold}</Form.Control.Feedback>
           </Form.Group>
 
           <Form.Group className="col-sm-2 mb-3">
-            <Form.Label>RHS Threshold</Form.Label>
+            <Form.Label>RHS Threshold
+              <ConfigHelp id="rhs-threshold-help" title="RHS Threshold">
+                Statements with fewer labels than this are left out of the graph, along with their edges. Labels are counted before the time, skip and diversity filters.
+              </ConfigHelp>
+            </Form.Label>
             <Form.Control type="text" inputMode="numeric" name="rightRenderThreshold" value={this.state.drafts.rightRenderThreshold} onChange={this.updateRHSThreshold} isInvalid={Boolean(this.state.errors.rightRenderThreshold)} />
             <Form.Control.Feedback type="invalid">{this.state.errors.rightRenderThreshold}</Form.Control.Feedback>
           </Form.Group>
 
           <Form.Group className="col-sm-2 mb-3">
-            <Form.Label>{this.state.filterConf.omitSkip ? "Omit Skips" : "Show All"}</Form.Label>
+            <Form.Label>{this.state.filterConf.omitSkip ? "Omit Skips" : "Show All"}
+              <ConfigHelp id="omit-skip-help" title="Omit Skips">
+                When on, skipped answers are removed before anything is counted, so they add no edges and do not count toward the bars, consensus or diversity.
+              </ConfigHelp>
+            </Form.Label>
             <Form.Check type="switch" checked={this.state.filterConf.omitSkip} onChange={this.updateOmitSkip} />
           </Form.Group>
 
           <Form.Group className="col-sm-2 mb-3">
-            <Form.Label>RHS Consensus</Form.Label>
+            <Form.Label>RHS Consensus
+              <ConfigHelp id="consensus-help" title="RHS Consensus: color of each statement's square"
+                options={{
+                  unweighted: "Each labeler's vote counts once; the most chosen label wins.",
+                  "quality-weighted": "Each vote counts by the labeler's quality score, so high-quality labelers outweigh low-quality ones; labelers without a score count as 0.",
+                }}
+                current={this.state.consensusConf?.weighted ? "quality-weighted" : "unweighted"}
+                image={helpImage('consensus', this.state.consensusConf?.weighted ? "weighted" : "unweighted")} />
+            </Form.Label>
             <Form.Select value={this.state.consensusConf?.weighted ? "weighted" : "unweighted"} onChange={this.updateConsensus}>
               <option value="unweighted">unweighted</option>
               <option value="weighted">quality-weighted</option>
             </Form.Select>
+          </Form.Group>
+
+          <Form.Group className="col-sm-2 mb-3">
+            <Form.Label>Label Diversity Range
+              <ConfigHelp id="diversity-help" title="Label Diversity: how evenly a statement's labels are split"
+                image={helpImage('diversity', 'filter')}>
+                Diversity is the entropy of a statement's labels divided by its maximum (every label equally often):
+                0 means every labeler chose the same label, 1 means the labels are evenly split. Only statements whose
+                diversity is within this range are shown, e.g. 0.5 to 1 keeps the contested statements. The value is
+                listed in each statement's tooltip, and the RHS sort "label diversity" orders by it.
+              </ConfigHelp>
+            </Form.Label>
+            <div className="d-flex gap-2">
+              <div className="flex-fill">
+                <Form.Control type="text" inputMode="decimal" name="diversityMin" aria-label="Min label diversity" value={this.state.drafts.diversityMin} onChange={e => this.updateDraft(e, "diversityMin")} isInvalid={Boolean(this.state.errors.diversityMin)} />
+                <Form.Control.Feedback type="invalid">{this.state.errors.diversityMin}</Form.Control.Feedback>
+              </div>
+              <span className="align-self-start pt-2">to</span>
+              <div className="flex-fill">
+                <Form.Control type="text" inputMode="decimal" name="diversityMax" aria-label="Max label diversity" value={this.state.drafts.diversityMax} onChange={e => this.updateDraft(e, "diversityMax")} isInvalid={Boolean(this.state.errors.diversityMax)} />
+                <Form.Control.Feedback type="invalid">{this.state.errors.diversityMax}</Form.Control.Feedback>
+              </div>
+            </div>
           </Form.Group>
 
           <div className="w-100"></div>
