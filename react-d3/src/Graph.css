@@ -36,3 +36,32 @@ div.container {
 #selection-help {
     max-width: 480px;
 }
+
+/* Drawer setting help: option list with the selected one highlighted, plus an example screenshot */
+.popover.config-help {
+    --bs-popover-max-width: 520px;
+    max-width: 520px;
+}
+.config-help-options {
+    margin: 6px 0 0;
+    font-size: 0.85rem;
+}
+.config-help-options > div {
+    padding: 2px 6px;
+    border-radius: 4px;
+}
+.config-help-options > div.current {
+    background-color: #e7f1ff;
+}
+.config-help-options dt {
+    font-weight: 600;
+}
+.config-help-options dd {
+    margin: 0 0 2px;
+}
+.config-help-image {
+    display: block;
+    max-width: 100%;
+    margin-top: 8px;
+    border: 1px solid #ccc;
+}

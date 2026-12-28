@@ -9,6 +9,8 @@ import sys
 import copy
 import json
 import datetime
+import math
+from collections import Counter, defaultdict
 import pandas as pd
 import numpy as np
 from functools import reduce
@@ -79,6 +81,7 @@ CONFIG_KEYS: Final[List[str]] = [
     "MYSQL_PASSWORD",
     "MYSQL_DB",
     "MYSQL_JOIN_QUERY",
+    "MYSQL_SCREENING_QUERY",
     "MYSQL_LABEL_COLUMN",
     "MYSQL_LABELER_COLUMN",
     "MYSQL_LABELEE_ID_COLUMN",
@@ -505,14 +508,63 @@ def raw_datetime_filters_to_datetime_filters(raw: RawDateTimeFilters) -> DateTim
         ]
     }
 
-def data_jsonifier(
+def label_diversity(labels: Sequence[str], label_count: int) -> float:
+    """
+    Normalized entropy of a statement's labels: 0 when every labeler chose the same label,
+    1 when the labels are split evenly over all label_count labels.
+    """
+    if not labels or label_count < 2:
+        return 0.0
+    total: int = len(labels)
+    entropy: float = -sum((c / total) * math.log(c / total) for c in Counter(labels).values())
+    return entropy / math.log(label_count)
+
+
+def filter_by_diversity(data: Sequence[RowType], diversity_min: float, diversity_max: float) -> Sequence[RowType]:
+    """ Keeps only the statements whose label diversity is within [diversity_min, diversity_max]. """
+    if diversity_min <= 0 and diversity_max >= 1:
+        return data
+    label_count: int = len({str(x["label"]) for x in data})
+    labels_by_target: Dict[str, List[str]] = defaultdict(list)
+    for x in data:
+        labels_by_target[x["target"]].append(str(x["label"]))
+    eps: float = 1e-9
+    keep = {
+        target for target, labels in labels_by_target.items()
+        if diversity_min - eps <= label_diversity(labels, label_count) <= diversity_max + eps
+    }
+    return [x for x in data if x["target"] in keep]
+
+
+def parse_diversity_args() -> tuple[float, float]:
+    """ Reads the DiversityMin/DiversityMax query parameters, defaulting to the full 0-1 range. """
+    diversity_min: float = float(request.args.get("DiversityMin", 0))
+    diversity_max: float = float(request.args.get("DiversityMax", 1))
+    return diversity_min, diversity_max
+
+
+def screening_summary() -> Dict[str, Dict[str, Dict[str, int]]]:
+    """
+    Each labeler's answers on screening sentences (sentences with a known label) as
+    { labeler: { known_label: { chosen_label: count } } }, from MYSQL_SCREENING_QUERY,
+    which must return the columns labeler, gold_label, label and count.
+    """
+    summary: Dict[str, Dict[str, Dict[str, int]]] = defaultdict(lambda: defaultdict(dict))
+    for row in run_query(config["MYSQL_SCREENING_QUERY"]):
+        summary[str(row["labeler"])][str(row["gold_label"])][str(row["label"])] = int(row["count"])
+    return {labeler: dict(golds) for labeler, golds in summary.items()}
+
+
+def data_jsonifier( # pylint: disable=too-many-arguments
     raw_data: List[RawRowType],
     skip_label: str = SKIP_LABEL,
     lhs_thresh: int = 0,
     rhs_thresh: int = 0,
     time_filters: TimeFilters | None = None,
     datetime_filters: DateTimeFilters | None = None,
-    no_skip: bool = False
+    no_skip: bool = False,
+    diversity_min: float = 0.0,
+    diversity_max: float = 1.0
     ) -> ReturnDataType:
     """
     Applies jsonifier to raw data to organize in consistent format.
@@ -548,6 +600,7 @@ def data_jsonifier(
             ]
     if no_skip:
         data = [x for x in data if str(x['label']) != skip_label]
+    data = filter_by_diversity(data, diversity_min, diversity_max)
     summary_stats = calculate_summary_stats(data)
     summary_stats["min_date"] = min_date
     summary_stats["max_date"] = max_date
@@ -603,6 +656,7 @@ def serve_custom() -> Response:
             lhs_thresh: int = int(request.args.get("LHSThresh", 0))
             rhs_thresh: int = int(request.args.get("RHSThresh", 0))
             no_skip: bool = parse_bool_arg(request.args.get("OmitSkip", 0))
+            diversity_min, diversity_max = parse_diversity_args()
             time_filters_string: str = request.args.get("TimeFilters", "")
             untyped_time_filters: Mapping[str, Sequence[Mapping[str, str]]] = json.loads(time_filters_string)
             raw_t_filters: Sequence[RawTimeFilter] = []
@@ -636,7 +690,9 @@ def serve_custom() -> Response:
                                                   rhs_thresh=rhs_thresh,
                                                   time_filters=time_filters,
                                                   datetime_filters=datetime_filters,
-                                                  no_skip=no_skip)
+                                                  no_skip=no_skip,
+                                                  diversity_min=diversity_min,
+                                                  diversity_max=diversity_max)
             r.set_data(json.dumps(data))
             r.status_code = 200
             r.mimetype = "application/json"
@@ -660,6 +716,7 @@ def serve_environ() -> Response:
         lhs_thresh: int = int(request.args.get("LHSThresh", 0))
         rhs_thresh: int = int(request.args.get("RHSThresh", 0))
         no_skip: bool = parse_bool_arg(request.args.get("OmitSkip", 0))
+        diversity_min, diversity_max = parse_diversity_args()
         time_filters_string: str = request.args.get("TimeFilters", [])
         untyped_time_filters: Mapping[str, Sequence[Mapping[str, str]]] = json.loads(time_filters_string)
         raw_t_filters: Sequence[RawTimeFilter] = []
@@ -693,7 +750,10 @@ def serve_environ() -> Response:
                                               rhs_thresh=rhs_thresh,
                                               time_filters=time_filters,
                                               datetime_filters=datetime_filters,
-                                              no_skip=no_skip)
+                                              no_skip=no_skip,
+                                              diversity_min=diversity_min,
+                                              diversity_max=diversity_max)
+        data["screening"] = screening_summary()  # type: ignore[typeddict-unknown-key]
 
         r = Response(response=json.dumps(data), status=200, mimetype="application/json")
         r.headers.add("Access-Control-Allow-Origin", "*")
@@ -743,6 +803,7 @@ def serve_environ_sample() -> Response:
         lhs_thresh: int = int(request.args.get("LHSThresh", 0))
         rhs_thresh: int = int(request.args.get("RHSThresh", 0))
         no_skip: bool = parse_bool_arg(request.args.get("OmitSkip", 0))
+        diversity_min, diversity_max = parse_diversity_args()
         time_filters_string: str = request.args.get("TimeFilters", "[]")
         untyped_time_filters: Mapping[str, Sequence[Mapping[str, str]]] = json.loads(time_filters_string)
         raw_t_filters: Sequence[RawTimeFilter] = []
@@ -776,7 +837,9 @@ def serve_environ_sample() -> Response:
                                               rhs_thresh=rhs_thresh,
                                               time_filters=time_filters,
                                               datetime_filters=datetime_filters,
-                                              no_skip=no_skip)
+                                              no_skip=no_skip,
+                                              diversity_min=diversity_min,
+                                              diversity_max=diversity_max)
 
         r = Response(response=json.dumps(data), status=200, mimetype="application/json")
         r.headers.add("Access-Control-Allow-Origin", "*")

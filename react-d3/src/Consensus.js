@@ -41,3 +41,39 @@ export function consensusLabel(edges, weighted = false) {
 export function isLabelOrderReversed(lhsSortName = '') {
   return lhsSortName.startsWith('reverse most chosen label');
 }
+
+// Default label bar order, shared by every labeler and statement so bars can be compared at a glance.
+// Labels outside this list follow alphabetically.
+export const FIXED_LABEL_ORDER = ['CFS', 'NFS', 'UFS'];
+export const BAR_ORDERS = {
+  fixed: `fixed: ${FIXED_LABEL_ORDER.join(', ')}`,
+  ranked: 'most chosen first',
+};
+
+export function fixedLabelOrder(labels) {
+  const known = FIXED_LABEL_ORDER.filter(l => labels.includes(l));
+  const rest = labels.filter(l => !FIXED_LABEL_ORDER.includes(l)).sort((a, b) => a.localeCompare(b));
+  return [...known, ...rest];
+}
+
+// Segment order for a node's label bar under the configured bar order (default: fixed).
+export function barLabelOrder(tallies, sortingConf = {}) {
+  if (sortingConf.barOrder === 'ranked') return rankLabels(tallies, isLabelOrderReversed(sortingConf.lhs));
+  return fixedLabelOrder([...tallies.keys()]);
+}
+
+// Shannon entropy (nats) of the label distribution on `edges`.
+export function labelEntropy(edges) {
+  const tallies = labelTallies(edges);
+  const total = tallyTotal(tallies);
+  let h = 0;
+  tallies.forEach(c => { if (c > 0) h -= (c / total) * Math.log(c / total); });
+  return h;
+}
+
+// Label diversity in [0, 1]: entropy divided by its maximum, log(labelCount), where labelCount is the number
+// of distinct labels in the displayed data. 0 = every labeler chose the same label, 1 = labels evenly split.
+export function labelDiversity(edges, labelCount) {
+  if (!edges.length || labelCount < 2) return 0;
+  return labelEntropy(edges) / Math.log(labelCount);
+}

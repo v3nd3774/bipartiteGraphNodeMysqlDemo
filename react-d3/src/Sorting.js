@@ -1,5 +1,5 @@
 import * as d3 from "d3";
-import { consensusLabel, labelTallies, rankLabels } from "./Consensus";
+import { consensusLabel, labelEntropy, labelTallies, rankLabels } from "./Consensus";
 
 function alphabeticalSort (a, b) {
   return a.localeCompare(b);
@@ -95,6 +95,16 @@ function targetAverageTimeSort (a, b) {
     || targetNumericalIdSort(a, b);
 }
 
+// Entropy is proportional to the normalized label diversity shown in the tooltip, so it orders the same way.
+const entropyCache = new WeakMap();
+function targetDiversitySort (a, b) {
+  const h = node => {
+    if (!entropyCache.has(node)) entropyCache.set(node, labelEntropy(node.values));
+    return entropyCache.get(node);
+  };
+  return d3.ascending(h(a), h(b)) || targetNumericalIdSort(a, b);
+}
+
 function labelerAritySort (a, b) {
 
   const aSources = a.values.map(d => (d.original.source ? d.original.source : 'ERROR NO SOURCE DATA').toString());
@@ -134,6 +144,34 @@ export const rhsAvailibleSorting = {
     "reverse label consensus":  (a, b) => reverseSortResult(a, b, targetLabelSort),
     "average label time": targetAverageTimeSort,
     "reverse average label time": (a, b) => reverseSortResult(a, b, targetAverageTimeSort),
+    "label diversity": targetDiversitySort,
+    "reverse label diversity": (a, b) => reverseSortResult(a, b, targetDiversitySort),
+}
+
+// How each sort orders the nodes, top to bottom; shown in the Configuration drawer.
+export const lhsSortDescriptions = {
+    "alphabetical labeler": "Labelers by name, A to Z.",
+    "reverse alphabetical labeler": "Labelers by name, Z to A.",
+    "ascending labeler quality score": "Lowest quality score first (labelers without a score, -1, come first).",
+    "descending labeler quality score": "Highest quality score first; labelers without a score come last.",
+    "labeler arity": "Fewest labels first.",
+    "reverse labeler arity": "Most labels first.",
+    "most chosen label": "Grouped by each labeler's most chosen label (alphabetical groups), then by name within a group.",
+    "reverse most chosen label": "Same groups as \"most chosen label\", with groups and names in reverse order.",
+    "most chosen label, then share": "Grouped by each labeler's most chosen label, then by how much of their labeling that label makes up, highest first. Labelers who nearly always give the same label rise to the top of their group.",
+    "reverse most chosen label, then share": "Reverse of \"most chosen label, then share\": groups in reverse order, lowest share first within a group.",
+};
+export const rhsSortDescriptions = {
+    "numerical id": "Statements by id, smallest first.",
+    "reverse numerical id": "Statements by id, largest first.",
+    "label consensus": "Grouped by consensus label (the color of the square, unweighted or quality-weighted as configured), then by id.",
+    "reverse label consensus": "Same groups as \"label consensus\" in reverse order.",
+    "label arity": "Fewest labels first.",
+    "reverse label arity": "Most labels first.",
+    "average label time": "Earliest mean labeling time first, so statements labeled early in the effort are at the top.",
+    "reverse average label time": "Latest mean labeling time first.",
+    "label diversity": "Most consistently labeled first: statements where everyone chose the same label are at the top, evenly split statements at the bottom.",
+    "reverse label diversity": "Most contested first: statements whose labels are most evenly split are at the top.",
 }
 
 // RHS comparator for the chosen sort; "label consensus" follows the configured consensus mode.

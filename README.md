@@ -13,6 +13,7 @@ export MYSQL_USER=<user here>
 export MYSQL_PASSWORD=<password here>
 export MYSQL_DB=<db here>
 export MYSQL_JOIN_QUERY=<query here>
+export MYSQL_SCREENING_QUERY=<query for labeler answers on items with a known label, see below>
 export MYSQL_LABEL_COLUMN=<column with label result here>
 export MYSQL_LABELER_COLUMN=<column with labeler username here>
 export MYSQL_LABELER_QUALITY_COLUMN=<column with labeler quality score here>
@@ -31,6 +32,23 @@ read -r -d '' MYSQL_JOIN_QUERY <<'EOF'
 multi-line large query here...
 ...
 EOF
+```
+
+`MYSQL_SCREENING_QUERY` feeds the screening section of the labeler tooltip: each labeler's answers on screening
+sentences (items with a known label). It must return the columns `labeler`, `gold_label` (the known label),
+`label` (the labeler's answer) and `count`, one row per combination. For the factchecker database:
+
+```
+SELECT SU.username AS labeler,
+  CASE S.screening WHEN -1 THEN 'NFS' WHEN 0 THEN 'UFS' WHEN 1 THEN 'CFS' END AS gold_label,
+  CASE SU.response WHEN -1 THEN 'NFS' WHEN -2 THEN 'skip' WHEN 0 THEN 'UFS' WHEN 1 THEN 'CFS' ELSE 'other' END AS label,
+  COUNT(*) AS count
+FROM Sentence_User SU JOIN Sentence S ON S.id = SU.sentence_id
+WHERE S.screening IN (-1, 0, 1)
+  AND SU.username != 'factchecker'
+  AND SU.response IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM Training T WHERE T.sentence_id = SU.sentence_id)
+GROUP BY labeler, gold_label, label
 ```
 
 3. In a new terminal source the `.env` file and run `python3 app.py`

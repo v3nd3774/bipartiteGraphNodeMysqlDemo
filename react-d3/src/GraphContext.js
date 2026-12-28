@@ -50,7 +50,8 @@ export function subtractOneDay(date) {
   targetsampledataset: "claimbuster_period_1",
   sortingConf: {
         lhs: "alphabetical labeler",
-        rhs: "numerical id"
+        rhs: "numerical id",
+        barOrder: "fixed"
   },
   consensusConf: {
         weighted: false
@@ -64,6 +65,8 @@ export function subtractOneDay(date) {
         ],
         leftRenderThreshold: 10,
         rightRenderThreshold: 6,
+        diversityMin: 0,
+        diversityMax: 1,
   },
   zoomLevel: 1,
   colorScale: null,

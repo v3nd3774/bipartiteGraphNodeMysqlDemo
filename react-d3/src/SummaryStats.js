@@ -8,7 +8,7 @@ import { renderToString } from 'react-dom/server'
 import './SummaryStats.css';
 
 import * as d3 from "d3";
-import { labelTallies, rankLabels, isLabelOrderReversed } from './Consensus';
+import { barLabelOrder, labelTallies, rankLabels } from './Consensus';
 import { labelBarSegments, labelBarHtml, consensusSummaryHtml, escapeHtml } from './LabelBar';
 
 const MAX_TOOLTIP_TEXT = 300;
@@ -108,7 +108,8 @@ export default function SummaryStats () {
                 byTarget.get(tgt).push(edge)
             })
         }
-        const reversed = isLabelOrderReversed(config.sortingConf?.lhs)
+        const sortingConf = config.sortingConf || {}
+        const labelCount = new Set((config.response.data || []).map(row => String(row.label))).size
         function lhsNodeHtml(id, cnt, rank, total) {
             const edges = bySource.get(String(id)) || []
             const score = Number(edges[0]?.original.user_quality_score)
@@ -116,7 +117,7 @@ export default function SummaryStats () {
                 ? score.toFixed(3)
                 : "none (not enough gold-standard answers; excluded from the weighted consensus)"
             const tallies = labelTallies(edges)
-            const order = rankLabels(tallies, reversed)
+            const order = barLabelOrder(tallies, sortingConf)
             const dominant = rankLabels(tallies)[0]
             return `<strong>Labeler ${escapeHtml(id)}</strong><br/>${countRowHtml(cnt, rank, total)}` +
                 `<br/>Quality score: ${quality}` +
@@ -131,7 +132,7 @@ export default function SummaryStats () {
             return `<strong>Statement ${escapeHtml(id)}</strong><br/>${countRowHtml(cnt, rank, total)}` +
                 (text ? `<br/>${escapeHtml(truncate(String(text)))}` : "") +
                 (edges.length ? "<hr style=\"margin:4px 0\"/>" + consensusSummaryHtml(edges, colorScale, {
-                    reversed, useWeighted: Boolean(config.consensusConf?.weighted),
+                    sortingConf, labelCount, useWeighted: Boolean(config.consensusConf?.weighted),
                 }) : "")
         }
 
@@ -465,6 +466,7 @@ export default function SummaryStats () {
         config.colorScale,
         config.consensusConf?.weighted,
         config.sortingConf?.lhs,
+        config.sortingConf?.barOrder,
     ])
 
 
