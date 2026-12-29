@@ -45,6 +45,34 @@ from opentelemetry.sdk.metrics.export import (
 )
 
 
+CONFIG_KEYS: Final[List[str]] = [
+    "MYSQL_HOST",
+    "MYSQL_PORT",
+    "MYSQL_USER",
+    "MYSQL_PASSWORD",
+    "MYSQL_DB",
+    "MYSQL_JOIN_QUERY",
+    "MYSQL_SCREENING_QUERY",
+    "MYSQL_LABEL_COLUMN",
+    "MYSQL_LABELER_COLUMN",
+    "MYSQL_LABELEE_ID_COLUMN",
+    "MYSQL_LABELEE_CONTENT_COLUMN",
+    "MYSQL_TIME_COLUMN",
+    "MYSQL_OUTPUT_TIME_FORMAT",
+    "MYSQL_LABELER_QUALITY_COLUMN"
+]
+missing_keys = [key for key in CONFIG_KEYS if key not in os.environ]
+if missing_keys:
+    sys.exit(
+        f"Missing required environment variables: {', '.join(missing_keys)}. "
+        "Source your .env file (e.g. source server.env) in this shell "
+        "before starting the DB interface."
+    )
+
+config: Dict[str, str] = {
+    x: os.environ[x] for x in CONFIG_KEYS
+}
+
 debug_mode: bool = len(sys.argv) > 1 and sys.argv[1] == "debug"
 
 if not debug_mode:
@@ -71,28 +99,6 @@ if not debug_mode:
     metric_provider: MeterProvider = MeterProvider(resource=resource, metric_readers=metric_readers)
     metrics.set_meter_provider(metric_provider)
     # meter = metrics.get_meter("bipartiteGraphApiInternalMetric")
-
-
-
-CONFIG_KEYS: Final[List[str]] = [
-    "MYSQL_HOST",
-    "MYSQL_PORT",
-    "MYSQL_USER",
-    "MYSQL_PASSWORD",
-    "MYSQL_DB",
-    "MYSQL_JOIN_QUERY",
-    "MYSQL_SCREENING_QUERY",
-    "MYSQL_LABEL_COLUMN",
-    "MYSQL_LABELER_COLUMN",
-    "MYSQL_LABELEE_ID_COLUMN",
-    "MYSQL_LABELEE_CONTENT_COLUMN",
-    "MYSQL_TIME_COLUMN",
-    "MYSQL_OUTPUT_TIME_FORMAT",
-    "MYSQL_LABELER_QUALITY_COLUMN"
-]
-config: Dict[str, str] = {
-    x: os.environ[x] for x in CONFIG_KEYS
-}
 
 SKIP_LABEL: Final[str] = os.environ.get("MYSQL_SKIP_LABEL", "skip")
 
